@@ -31,14 +31,14 @@ var (
 )
 
 // exiftoolScriptPath is the guest path of the embedded exiftool script.
-const exiftoolScriptPath = "/bin/exiftool"
+const exiftoolScriptPath = guestBinDir + "/exiftool"
 
 // exiftoolEvalWrapper returns the Perl program that runs ExifTool in the guest.
 // It turns on autoflush for STDOUT and STDERR, changes to cwd, adds the embedded
 // library directories to @INC, sets $0, and runs exiftoolScriptPath with do. It
 // dies if the script fails to compile or cannot be read.
 func exiftoolEvalWrapper(cwd string) string {
-	return "BEGIN { my $old = select(STDOUT); $| = 1; select(STDERR); $| = 1; select($old); chdir " + perlQuote(cwd) + " or die $!; unshift @INC, '/lib/perl5', '/lib/perl5/wasm32-wasi'; $0 = '/bin/exiftool'; } my $ok = do '" + exiftoolScriptPath + "'; die $@ if $@; die $! if !defined $ok;\n"
+	return "BEGIN { my $old = select(STDOUT); $| = 1; select(STDERR); $| = 1; select($old); chdir " + perlQuote(cwd) + " or die $!; unshift @INC, '" + guestLibDir + "/perl5', '" + guestLibDir + "/perl5/wasm32-wasi'; $0 = '" + exiftoolScriptPath + "'; } my $ok = do '" + exiftoolScriptPath + "'; die $@ if $@; die $! if !defined $ok;\n"
 }
 
 // perlQuote returns s as a Perl single-quoted string literal.
@@ -124,10 +124,14 @@ func perlFS() fs.FS {
 	return perlCachedFS
 }
 
-// commandArgs returns the argv for a one-shot command: [Arg1] and [Config] if
-// set, then "-charset filename=utf8", then arg.
-func commandArgs(arg []string) []string {
-	args := packageArgs()
+// commandArgs returns the argv for a one-shot command whose host working
+// directory is cwd: configArgs, then [Arg1] and [Config] if set, then
+// configParamArgs, then "-charset filename=utf8", then arg. configArgs and
+// configParamArgs are empty outside Windows.
+func commandArgs(cwd string, arg []string) []string {
+	args := configArgs()
+	args = append(args, packageArgs()...)
+	args = append(args, configParamArgs(cwd)...)
 	args = append(args, "-charset", "filename=utf8")
 	args = append(args, arg...)
 	return args
@@ -156,38 +160,50 @@ func guestRoot(cwd string) (hostRoot, guestCwd string) {
 	return vol + string(filepath.Separator), filepath.ToSlash(cwd[len(vol):])
 }
 
-// buildModuleConfig returns the WASI configuration for a zeroperl guest. It
-// mounts:
+// buildModuleConfig returns the WASI configuration for a zeroperl guest and the
+// fds of the preopens that the Windows path translation needs. It mounts, in
+// this order:
+//   - guestLibDir and guestBinDir: libFS and binFS, read-only; outside Windows
+//     they are "/lib" and "/bin" and hide the host directories with the same
+//     names
 //   - "/": a writable preopen of hostRoot (see guestRoot); on Linux, macOS and
 //     FreeBSD hostRoot is "/", so a guest path is the host path
-//   - "/lib" and "/bin": libFS and binFS, read-only; they hide the host
-//     directories with the same names
 //   - "/dev": devNullFS, read-only
 //   - "/work": workFS, read-only, if workFS is not nil
+//   - each volume in vols at its guest path, writable; only Windows has any
 //
 // It also enables the wall and monotonic clocks, nanosleep and crypto/rand.
-func buildModuleConfig(hostRoot string, libFS, binFS fs.FS, workFS fs.FS) *wasihost.ModuleConfig {
+func buildModuleConfig(hostRoot string, libFS, binFS, workFS fs.FS, vols []volumeMount) (*wasihost.ModuleConfig, moduleFDs) {
 	moduleCfg := wasihost.NewModuleConfig().
-		WithReadOnlyFS("/lib", libFS).
-		WithReadOnlyFS("/bin", binFS).
+		WithReadOnlyFS(guestLibDir, libFS).
+		WithReadOnlyFS(guestBinDir, binFS).
 		WithHostDirectoryPreopen("/", hostRoot).
 		WithReadOnlyFS("/dev", devNullFS{}).
 		WithSysWalltime().
 		WithSysNanotime().
 		WithSysNanosleep().
 		WithRandSource(rand.Reader)
+	fds := moduleFDs{root: firstPreopenFD + 2, dev: firstPreopenFD + 3, vols: make(map[string]int32, len(vols))}
+	next := int32(firstPreopenFD + 4)
 
 	if workFS != nil {
 		moduleCfg = moduleCfg.WithReadOnlyFS("/work", workFS)
+		next++
 	}
-	return moduleCfg
+	for _, v := range vols {
+		moduleCfg = moduleCfg.WithHostDirectoryPreopen(v.guestPath, v.hostRoot)
+		fds.vols[v.key] = next
+		next++
+	}
+	return moduleCfg, fds
 }
 
 // newModuleAt creates and initializes a zeroperl module that uses gio for stdio.
 // cwd is a host directory. Its Perl wrapper changes the guest to the guest path
-// of cwd before ExifTool runs.
-func newModuleAt(gio guestIO, cwd string, workFS fs.FS) (*wasm2go.Module, *wasiState, error) {
-	hostRoot, guestCwd := guestRoot(filepath.Clean(cwd))
+// of cwd before ExifTool runs. vols are the volume mounts from hostVolumes.
+func newModuleAt(gio guestIO, cwd string, workFS fs.FS, vols []volumeMount) (*wasm2go.Module, *wasiState, error) {
+	cwd = filepath.Clean(cwd)
+	hostRoot, guestCwd := guestRoot(cwd)
 	libFS, err := fs.Sub(perlFS(), "lib")
 	if err != nil {
 		return nil, nil, fmt.Errorf("exiftool: sub lib: %w", err)
@@ -199,10 +215,16 @@ func newModuleAt(gio guestIO, cwd string, workFS fs.FS) (*wasm2go.Module, *wasiS
 
 	ws := &wasiState{cwd: guestCwd, ctx: context.Background()}
 	mod := wasm2go.New(ws, ws)
-	initWASIState(ws, mod, gio, buildModuleConfig(hostRoot, libFS, binFS, workFS))
+	moduleCfg, fds := buildModuleConfig(hostRoot, libFS, binFS, workFS, vols)
+	initWASIState(ws, mod, gio, moduleCfg)
 
 	mod.X_initialize()
 
+	// The path translation must be in place before zeroperl_init, which already
+	// looks up files.
+	if ws.paths, err = newPathMap(mod, fds, guestCwd, cwd); err != nil {
+		return nil, nil, err
+	}
 	return mod, ws, nil
 }
 

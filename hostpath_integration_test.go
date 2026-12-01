@@ -48,14 +48,17 @@ func TestCommandSourceFileMatchesOperand(t *testing.T) {
 	copySample(t, sample, filepath.Join(root, "outside", "out.jpg"))
 	t.Chdir(filepath.Join(root, "cwd"))
 
-	operands := []string{"in.jpg", "./in.jpg", "../outside/out.jpg"}
-	if runtime.GOOS != "windows" {
-		// The guest rejects absolute Windows paths; see skipOnWindowsAbsolutePath.
-		operands = append(operands, filepath.Join(root, "cwd", "in.jpg"), filepath.Join(root, "outside", "out.jpg"))
+	operands := []string{
+		"in.jpg", "./in.jpg", "../outside/out.jpg",
+		filepath.Join(root, "cwd", "in.jpg"), filepath.Join(root, "outside", "out.jpg"),
+	}
+	if runtime.GOOS == "windows" {
+		operands = append(operands, `..\outside\out.jpg`, `.\in.jpg`)
 	}
 	for _, op := range operands {
 		rec := commandRecord(t, "-json", "-G1", "-n", op)
-		if rec["SourceFile"] != op {
+		// Native ExifTool on Windows converts '\' to '/' in operands.
+		if rec["SourceFile"] != filepath.ToSlash(op) {
 			t.Errorf("operand %q: SourceFile = %v", op, rec["SourceFile"])
 		}
 		if rec["IFD0:Make"] != "TestMaker" {
@@ -107,7 +110,6 @@ func TestCommandCwdWithQuoteAndBackslash(t *testing.T) {
 }
 
 func TestServerNoRestartAcrossDirectories(t *testing.T) {
-	skipOnWindowsAbsolutePath(t)
 	sample, err := os.ReadFile("testdata/sample.jpg")
 	if err != nil {
 		t.Fatal(err)

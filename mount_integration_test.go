@@ -10,8 +10,8 @@ import (
 
 // TestRelativePathsDoNotReachEmbeddedMounts verifies that relative paths resolve
 // against the host cwd, so bin/exiftool and lib/... do not reach the embedded
-// read-only /bin and /lib mounts. Embedded assets are reachable only through
-// their dedicated mount prefixes.
+// read-only mounts. Embedded assets are reachable only through their mount
+// prefixes, guestBinDir and guestLibDir.
 func TestRelativePathsDoNotReachEmbeddedMounts(t *testing.T) {
 	if _, err := os.Stat("bin/exiftool"); err == nil {
 		t.Skip("host cwd contains bin/exiftool; split-preopen isolation cannot be verified")
@@ -20,11 +20,11 @@ func TestRelativePathsDoNotReachEmbeddedMounts(t *testing.T) {
 		t.Skip("host cwd contains lib/perl5/Image/ExifTool.pm; split-preopen isolation cannot be verified")
 	}
 
-	const script = `
+	script := `
 print "rel_bin:" . (-e 'bin/exiftool' ? "yes" : "no") . "\n";
-print "abs_bin:" . (-e '/bin/exiftool' ? "yes" : "no") . "\n";
+print "abs_bin:" . (-e '` + exiftoolScriptPath + `' ? "yes" : "no") . "\n";
 print "rel_lib:" . (-e 'lib/perl5/Image/ExifTool.pm' ? "yes" : "no") . "\n";
-print "abs_lib:" . (-e '/lib/perl5/Image/ExifTool.pm' ? "yes" : "no") . "\n";
+print "abs_lib:" . (-e '` + guestLibDir + `/perl5/Image/ExifTool.pm' ? "yes" : "no") . "\n";
 `
 
 	out, err := evalTestPerl(script)
