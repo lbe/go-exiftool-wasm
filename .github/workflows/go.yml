@@ -34,10 +34,6 @@ jobs:
             runs-on: macos-latest
           - os: windows
             runs-on: windows-latest
-            # These IMMUTABLE conformance tests pass absolute t.TempDir() paths,
-            # which contain ':' and '\' on Windows. The guest rejects such paths.
-            skip: >-
-              ^(TestCommandWriteTag|TestCommandDeleteTag|TestCommandCopyTags|TestServerWriteTag|TestServerDeleteTag|TestServerCopyTags|TestCommandFailureReturnsStdoutAndError)$
     defaults:
       run:
         shell: bash

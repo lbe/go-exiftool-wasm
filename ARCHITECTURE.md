@@ -60,6 +60,8 @@ flowchart TB
 | `server.go`         | `Server`, interpreter generations, `serverIO` (pipes, bounded stderr, framing), stay_open protocol, restart after I/O failure                   |
 | `exiftool.go`       | `go:embed` of the Perl prefix, `perlFS`, argv prefix (`Arg1`/`Config`/charset), mount layout (`buildModuleConfig`), `newModuleAt`, `evalModule` |
 | `wasi.go`           | `wasiState` (embeds `wasihost.State`, holds the guest cwd), `exitPanic`, `cancelPanic`, stdin/stdout/stderr adapters                            |
+| `hostpath*.go`      | Per-OS mount names and wrapper setup; on Windows, volume mounts, the argument scan for volumes, and the Win32 path resolver (`pathMap`)         |
+| `wasi_windows.go`   | Windows overrides of the ten `path_*` system calls, which translate each guest path through `pathMap`                                           |
 | `io.go`             | `guestIO` interface and the in-memory `directIO` backend                                                                                        |
 | `cachefs.go`        | `cachedFS`: `fs.FS` wrapper that decompresses LZ4 and caches in an LRU (via `cfsread`)                                                          |
 | `decode.go`         | `Unmarshal` for line-oriented `Key: value` output                                                                                               |
@@ -80,7 +82,8 @@ flowchart TB
 To run ExifTool, the package calls `Xzeroperl_init` and then `Xzeroperl_eval` with
 `exiftoolEvalWrapper`. That short Perl preamble turns on autoflush, changes to the host cwd, adds
 `/lib/perl5` and `/lib/perl5/wasm32-wasi` to `@INC`, sets `$0`, and runs `/bin/exiftool` with `do`.
-The package copies strings and the argv array into guest memory with `Xmalloc` and frees them with
+On Windows the two directories are `/:lib` and `/:bin` (see [Windows paths](#windows-paths)). The
+package copies strings and the argv array into guest memory with `Xmalloc` and frees them with
 `Xfree`.
 
 **Exit model.** `wasiState.Xproc_exit` panics with `exitPanic{code}`. Each place that runs the guest
@@ -93,8 +96,8 @@ propagates. A `wasihost.State` is not safe for concurrent use, so one goroutine 
 flowchart LR
   subgraph guest [Guest paths]
     G_ROOT["/ (host paths)"]
-    G_LIB["/lib"]
-    G_BIN["/bin"]
+    G_LIB["/lib (/:lib on Windows)"]
+    G_BIN["/bin (/:bin on Windows)"]
     G_DEV["/dev"]
   end
   subgraph hostside [Backing]
@@ -108,34 +111,74 @@ flowchart LR
   G_DEV --> NULL
 ```
 
-`buildModuleConfig` in `exiftool.go` sets up these mounts:
+`buildModuleConfig` in `exiftool.go` sets up these mounts, in this order. wasm2go-wasi-host numbers
+preopens from fd 3 in the order they are added.
 
-| Guest path     | Kind                         | Backing                                                                                |
-| -------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
-| `/`            | writable host dir preopen    | host `/`, so a guest path is the same as the host path; on Windows, see below          |
-| `/lib`, `/bin` | read-only `fs.FS`            | `perlFS()` subtrees; `/bin/exiftool` is the driver script; hide host `/lib` and `/bin` |
-| `/dev`         | read-only `fs.FS`            | `devNullFS` (`/dev/null`)                                                              |
-| `/work`        | read-only `fs.FS` (optional) | `workFS` parameter; every current caller passes `nil`                                  |
+| Guest path                   | Kind                         | Backing                                                                   |
+| ---------------------------- | ---------------------------- | ------------------------------------------------------------------------- |
+| `guestLibDir`, `guestBinDir` | read-only `fs.FS`            | `perlFS()` subtrees; `/lib` and `/bin`, or `/:lib` and `/:bin` on Windows |
+| `/`                          | writable host dir preopen    | host `/`, so a guest path is the same as the host path; on Windows, below |
+| `/dev`                       | read-only `fs.FS`            | `devNullFS` (`/dev/null`)                                                 |
+| `/work`                      | read-only `fs.FS` (optional) | `workFS` parameter; every current caller passes `nil`                     |
+| `/:c`, `/:unc/server/share`  | writable host dir preopen    | Windows only: one per volume, such as `C:\` or `\\server\share\`          |
 
 wasm2go-wasi-host resolves each guest path through the longest matching preopen, so the embedded
 mounts take precedence over the root preopen for their prefixes. A writable host preopen confines
 symlinks to its host root with `EvalSymlinks`. When the host root is `/`, every resolved path is
 inside it, so the check never fails. Operands need no extra preopens.
 
-On Windows, `guestRoot` in `exiftool.go` maps the host working directory onto the guest. The root
-preopen is the volume of the working directory, such as `C:\` or `\\server\share\`, and the guest
-cwd is the rest of the path with `/` separators. wasm2go-wasi-host rejects guest paths that contain
-`:` or `\`, so operands must be relative paths with `/` separators. On Linux, macOS and FreeBSD
-`guestRoot` returns `/` and the cwd unchanged.
+### Windows paths
+
+On Linux, macOS and FreeBSD `guestRoot` returns `/` and the cwd unchanged, and nothing else is
+needed. On Windows the guest must accept every path spelling that native ExifTool accepts, and
+`SourceFile`, `Directory`, `FileName` and `FilePath` must match native ExifTool. Three parts do
+this:
+
+1. **Config file.** `configArgs` in `hostpath_windows.go` passes `-config` with
+   `ExifToolWasm/windows_config` as the first arguments of every command and server, ahead of `Arg1`
+   and `Config`, because ExifTool reads `-config` only there. `configParamArgs` adds two
+   `-userParam` arguments after `Config`: `ExifToolWasmCwd`, the host working directory, and
+   `ExifToolWasmDrives`, each drive's current directory. The file, an ordinary ExifTool config file
+   whose source is `perl-wasi/lib/perl5/ExifToolWasm/windows_config`, reads them from `@ARGV` when
+   ExifTool loads it. It makes `Image::ExifTool::IsPC` return 1, so ExifTool converts `\` to `/` in
+   file names as it does on Windows. It points `Cwd::abs_path`, the source of `FilePath`, at a
+   function that gives what native ExifTool's `WindowsLongPath` gives through `GetFullPathNameW`.
+   When the caller gave no `Config`, it adds the default `.ExifTool_config` back to
+   `@Image::ExifTool::configFiles`, because ExifTool skips the default whenever `-config` is given.
+   The file depends on these three ExifTool names, and the Windows tests fail if one changes.
+2. **Volume mounts.** `hostVolumes` mounts the working directory's volume, every drive letter that
+   exists, and every UNC share that the arguments name, each at a guest path with a colon. No
+   Windows path can produce such a name. The embedded Perl tree also uses colon names, `/:lib` and
+   `/:bin`, so host directories named `lib` and `bin` stay reachable.
+3. **Path translation.** wasi-libc puts the guest cwd in front of a relative path and strips the
+   leading slashes of an absolute one before a call reaches the host. `C:\x\a.jpg` arrives as
+   `<cwd>/C:\x\a.jpg`, and `\\srv\share\a.jpg`, after ExifTool's conversion, as `srv/share/a.jpg`.
+   The `path_*` overrides in `wasi_windows.go` pass every call on the `/` preopen, and every call on
+   `/dev` except `/dev/null`, to `pathMap`. `resolveGuestPath` finds where the caller's path begins,
+   parses it with the Win32 rules, and the override calls `wasihost.State` with the volume's fd and
+   the path below its root, written into a guest scratch buffer that `newPathMap` reserves. A
+   collapsed UNC path maps to a share only when that share has a mount. The host never resolves a
+   path through its root preopen on Windows.
+
+`guestRoot` still maps the working directory to the guest cwd: the root preopen is the volume of the
+working directory, and the guest cwd is the rest of the path with `/` separators. A `Server` keeps
+that cwd for its lifetime, as a native `-stay_open` exiftool process keeps its own. Its generation
+records the volumes it mounts, and `Server.Command` restarts the generation once when its arguments
+name a drive or share that has no mount. `TestInterceptedPathCalls` fails if `wasihost.State` gains
+a `path_*` method that `wasiState` does not override.
 
 ### Known limitations
 
 - The guest resolves `..` after a symlink lexically, but native ExifTool follows the symlink first.
   Pass clean paths.
-- The embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
-- On Windows, operands must be relative paths with `/` separators. Absolute paths with a drive
-  letter and paths that contain `\` fail, and files on another drive than the working directory are
-  not reachable.
+- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
+  On Windows only `\dev\null` on the working directory's drive is hidden.
+- On Windows, the guest's `$^O` is not `MSWin32`, so ExifTool skips Windows-only tags such as
+  `FileCreateDate` and `FileAttributes`.
+- On Windows, NTFS alternate data streams are not supported. wasi-libc strips a leading `./`, so
+  `.\c:stream` is read as the drive-relative path `C:stream`.
+- On Windows, the argument scan does not see paths inside `-@` argument files. A UNC share named
+  only there has no mount unless an earlier argument named it.
 - A failed command returns a plain error, not an `*exec.ExitError`, so there is no `ExitCode()` or
   `Stderr` field. The error text includes stderr.
 - `Exec` is kept for compatibility but ignored. ExifTool always runs in-process.
@@ -218,7 +261,7 @@ exists to pay it once.
 `NewServer` builds this argv:
 
 ```text
-[Arg1] [-config Config] -stay_open true -@ - -common_args -echo4 {ready<boundary>} -charset filename=utf8 <commonArg...>
+[configArgs] [Arg1] [-config Config] [configParamArgs] -stay_open true -@ - -common_args -echo4 {ready<boundary>} -charset filename=utf8 <commonArg...>
 ```
 
 It then starts a generation. A generation is a module, its `wasiState`, a `serverIO`, a stdout

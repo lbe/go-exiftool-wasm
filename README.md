@@ -25,10 +25,10 @@ under `embed/` and `internal/zeroperl/`. The Perl tree is stored LZ4-compressed,
 
 **The guest sees the host filesystem.** `buildModuleConfig` configures
 [`wasm2go-wasi-host`](https://github.com/lbe/wasm2go-wasi-host) with one writable preopen of host
-`/`, so a guest path is the same as the host path. On Windows the preopen is the root of the working
-directory's drive, such as `C:\`, and the guest path drops the drive and uses `/`, so `C:\Users\u`
-is `/Users/u`. Read-only mounts at `/lib` and `/bin` hold the embedded Perl tree, and `/dev` holds
-`/dev/null`. Before ExifTool runs, the guest changes to the caller's working directory.
+`/`, so a guest path is the same as the host path. Read-only mounts at `/lib` and `/bin` hold the
+embedded Perl tree, and `/dev` holds `/dev/null`. Before ExifTool runs, the guest changes to the
+caller's working directory. On Windows the package translates every Windows path spelling at the
+WASI boundary instead; see [Supported platforms](#supported-platforms).
 
 **One implementation on Linux, macOS, Windows and FreeBSD.** CI runs the full suite on each of them.
 See [Supported platforms](#supported-platforms).
@@ -115,8 +115,19 @@ script from `embed/perl-wasi-prefix/bin/exiftool`.
 wasm2go built `internal/zeroperl/zeroperl.go` with `-embed`, and the module data sits next to it in
 `zeroperl.dat`. Do not edit either file by hand.
 
-After you copy `perl-wasi-prefix/` into `embed/` or run `dist.pl` (below), compress the tree in
-place with LZ4:
+After you copy `perl-wasi-prefix/` into `embed/` or run `dist.pl` (below), and before you compress,
+copy the Perl files of this repository into the tree. Both procedures replace the whole tree, so
+they remove these files:
+
+```bash
+cp -r perl-wasi/lib/perl5/. embed/perl-wasi-prefix/lib/perl5/
+```
+
+`perl-wasi/lib/perl5/ExifToolWasm/windows_config` is the config file that makes ExifTool on Windows
+spell file names and `FilePath` as native ExifTool does. Check a changed Perl file with `perltidy`
+and with `perlcritic --severity 3`.
+
+Then compress the tree in place with LZ4:
 
 ```bash
 go run github.com/lbe/cfsread/cmd/cfsread-lz4 embed/perl-wasi-prefix
@@ -153,25 +164,40 @@ It picks the version from the first of these that is set:
 | Windows | amd64, on `windows-latest`                        |
 | FreeBSD | 15.1 on amd64, in a QEMU virtual machine on Linux |
 
-On Windows, ExifTool receives operands unchanged, and the guest rejects any path that contains `:`
-or `\`. Pass paths relative to the working directory with `/` separators, for example `photos/a.jpg`
-or `../b.jpg`. Absolute paths with a drive letter, paths with `\` and files on another drive are not
-reachable. [Known limitations](#known-limitations) lists the other differences.
+On Windows, ExifTool accepts the same paths as native ExifTool: relative paths with `\` or `/`,
+absolute paths on any drive such as `D:\photos\a.jpg`, root-relative paths such as `\photos\a.jpg`,
+UNC paths such as `\\nas\photos\a.jpg`, and long paths such as `\\?\C:\photos\a.jpg`. As on native
+ExifTool for Windows, `SourceFile`, `Directory` and `FileName` spell an operand with `/` in place of
+`\`, and `FilePath` is the full Windows path, such as `C:/photos/a.jpg`. The package passes a config
+file, `ExifToolWasm/windows_config`, ahead of any `Config`, and the default `.ExifTool_config` still
+loads when `Config` is empty. The guest reaches every drive that exists when the interpreter starts,
+and every UNC share that the arguments name. A `Server` restarts its interpreter once when a command
+names a drive or share that it cannot reach yet. [Known limitations](#known-limitations) lists the
+remaining differences.
 
 ## Writing files
 
-`Command` and `CommandContext` accept paths relative to the process working directory and, except on
-Windows, absolute host paths. ExifTool can write or overwrite any file the process can, with flags
-such as `-overwrite_original` or `-o <outfile>`.
+`Command` and `CommandContext` accept paths relative to the process working directory and absolute
+host paths. ExifTool can write or overwrite any file the process can, with flags such as
+`-overwrite_original` or `-o <outfile>`.
 
 ## Known limitations
 
 - The guest resolves `..` after a symlink lexically, but native ExifTool follows the symlink first.
   Pass clean paths.
-- The embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
-- On Windows, operands must be relative paths with `/` separators. Absolute paths with a drive
-  letter and paths that contain `\` fail, and files on another drive than the working directory are
-  not reachable.
+- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
+  On Windows only `\dev\null` on the working directory's drive is hidden.
+- On Windows, the guest's Perl does not report `MSWin32` as its platform, so ExifTool does not
+  extract Windows-only tags such as `FileCreateDate` and `FileAttributes`, and reports Unix-style
+  tags such as `FileInodeChangeDate` instead.
+- On Windows, a `-p` template that names `$ExifToolWasmCwd` or `$ExifToolWasmDrives` prints the
+  parameters that the package passes to its config file.
+- On Windows, NTFS alternate data streams such as `a.jpg:stream` are not supported. A relative path
+  that starts with `.\` followed by a one-letter name and a colon, such as `.\c:stream`, is read as
+  a path relative to the working directory of drive C.
+- On Windows, the guest finds UNC shares only in the arguments themselves, not inside `-@` argument
+  files. If a command names both `\\srv\share\x` and the root-relative path `\srv\share\x`, both
+  resolve to the share.
 - wasm2go-wasi-host lists its own limitations on each OS in its
   [Supported platforms](https://github.com/lbe/wasm2go-wasi-host#supported-platforms) section.
 - A failed command returns a plain error, not an `*exec.ExitError`, so there is no `ExitCode()` or

@@ -63,12 +63,13 @@ func commandEvalModule(ctx context.Context, stdin io.Reader, arg ...string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	mod, ws, err := newModuleAt(guestIO, cwd, nil)
+	args := commandArgs(cwd, arg)
+	mod, ws, err := newModuleAt(guestIO, cwd, nil, hostVolumes(cwd, args))
 	if err != nil {
 		return nil, err
 	}
 	ws.ctx = ctx
-	out, err := evalModule(mod, ws, commandArgs(arg)...)
+	out, err := evalModule(mod, ws, args...)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return out, err

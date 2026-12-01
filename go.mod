@@ -7,9 +7,7 @@ require (
 	github.com/lbe/wasm2go-wasi-host v0.2.1
 	github.com/ncruces/go-exiftool v0.4.2
 	github.com/pierrec/lz4/v4 v4.1.33
+	golang.org/x/sys v0.50.0
 )
 
-require (
-	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-)
+require golang.org/x/sync v0.25.0 // indirect

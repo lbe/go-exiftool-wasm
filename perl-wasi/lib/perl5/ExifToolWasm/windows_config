@@ -1,0 +1,153 @@
+#!/usr/bin/perl
+# ExifTool config file for the go-exiftool-wasm guest on a Windows host.
+#
+# go-exiftool-wasm passes this file with -config, ahead of any caller config,
+# together with two -userParam arguments:
+#   ExifToolWasmCwd     the host working directory, such as C:/Users/u
+#   ExifToolWasmDrives  each drive's current directory, such as
+#                       C:=C:/Users/u|D:=D:/
+#                       '|' separates the drives, because no Windows path
+#                       can contain it.
+#
+# It makes ExifTool treat file names as native ExifTool does on Windows:
+#   - Image::ExifTool::IsPC returns 1, so ExifTool converts '\' to '/' in file
+#     names.
+#   - Cwd::abs_path returns what native ExifTool's WindowsLongPath returns,
+#     which is the value of the FilePath tag.
+#   - When the caller gave no -config, ExifTool still loads the default
+#     .ExifTool_config, as it does when no -config is given at all.
+package ExifToolWasm::WindowsConfig;
+
+use strict;
+use warnings;
+
+our $VERSION = '1.00';
+
+my $LONG_PATH_LIMIT = 247;
+
+my $cwd      = q{};
+my $cwd_root = q{};
+my %drive_dir;
+
+# read_params reads the ExifToolWasm user parameters from @ARGV. ExifTool loads
+# config files before it parses its other options, so they are still there.
+sub read_params {
+    for my $i ( 0 .. $#ARGV - 1 ) {
+        next if lc $ARGV[$i] ne '-userparam';
+        my ( $name, $value ) = split /=/xms, $ARGV[ $i + 1 ], 2;
+        next if !defined $value;
+        if ( $name eq 'ExifToolWasmCwd' ) {
+            $cwd = $value;
+        }
+        elsif ( $name eq 'ExifToolWasmDrives' ) {
+            for my $pair ( split /[|]/xms, $value ) {
+                my ( $drive, $dir ) = split /=/xms, $pair, 2;
+                next if !defined $dir;
+                $drive_dir{ uc $drive } = $dir;
+            }
+        }
+    }
+    if ( $cwd =~ m{\A(//[^/]+/[^/]+)}xms ) {
+        $cwd_root = $1;
+    }
+    elsif ( $cwd =~ m{\A([[:alpha:]]:)}xms ) {
+        $cwd_root = uc $1;
+    }
+    return;
+}
+
+# normalize removes "." and ".." segments from the path rest below root, as
+# GetFullPathNameW does. It does not climb above root, it drops one trailing
+# '.' from a directory name, and it drops trailing dots and spaces from the
+# last name.
+sub normalize {
+    my ( $root, $rest, $trail ) = @_;
+    my @segs = split m{/}xms, $rest, -1;
+    my @out;
+    for my $i ( 0 .. $#segs ) {
+        my $seg = $segs[$i];
+        next if $seg eq q{} || $seg eq q{.};
+        if ( $seg eq q{..} ) {
+            pop @out;
+            next;
+        }
+        if ( $i == $#segs ) {
+            $seg =~ s/[. ]+\z//xms;
+            if ( $seg eq q{} ) {
+                $trail = 1;
+                next;
+            }
+        }
+        else {
+            $seg =~ s/(?<=[^.])[.]\z//xms;
+        }
+        push @out, $seg;
+    }
+    my $path = "$root/" . join q{/}, @out;
+    if ( $trail && @out ) {
+        $path .= q{/};
+    }
+    return $path;
+}
+
+# abs_path returns the full path of the file name $path as native ExifTool's
+# WindowsLongPath does, with '/' separators.
+sub abs_path {
+    my ($path) = @_;
+    if ( !defined $path ) {
+        $path = q{.};
+    }
+    $path =~ tr{\\}{/};
+    return $path if $path =~ m{\A//[?.]/}xms;
+
+    my $trail = $path =~ m{/\z}xms ? 1 : 0;
+    my $full;
+    if ( $path =~ m{\A(//[^/]+/[^/]+)(.*)\z}xms ) {
+        $full = normalize( $1, $2, $trail );
+    }
+    elsif ( $path =~ m{\A([[:alpha:]]:)(.*)\z}xms ) {
+        my ( $root, $rest ) = ( $1, $2 );
+        if ( $rest =~ m{\A/}xms ) {
+            $full = normalize( $root, $rest, $trail );
+        }
+        else {
+            my $dir = $drive_dir{ uc $root } // "$root/";
+            return abs_path( length $rest ? "$dir/$rest" : $dir );
+        }
+    }
+    elsif ( $path =~ m{\A/}xms ) {
+        $full = normalize( $cwd_root, $path, $trail );
+    }
+    else {
+        return abs_path("$cwd/$path");
+    }
+
+    if ( length $full > $LONG_PATH_LIMIT ) {
+        $full =
+          $full =~ m{\A//}xms
+          ? '//?/UNC/' . substr $full, 2
+          : "//?/$full";
+    }
+    return $full;
+}
+
+read_params();
+
+{
+    no warnings qw(once redefine);    ## no critic (ProhibitNoWarnings)
+    *Image::ExifTool::IsPC = sub () { return 1 };
+    require Cwd;
+    *Cwd::abs_path = \&abs_path;
+}
+
+# ExifTool loads the default .ExifTool_config only when no -config is given.
+# This file is always given, so queue the default when the caller gave none.
+# @Image::ExifTool::configFiles is the list of config files ExifTool still has
+# to load, and undef in it stands for the default.
+## no critic (ProhibitPackageVars)
+if ( !@Image::ExifTool::configFiles ) {
+    push @Image::ExifTool::configFiles, undef;
+}
+## use critic
+
+1;

@@ -2,8 +2,12 @@ package exiftool
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 )
+
+// testCwd is the working directory the commandArgs tests pass.
+const testCwd = "/work"
 
 func TestCommandArgsDefault(t *testing.T) {
 	savedArg1, savedConfig := Arg1, Config
@@ -12,18 +16,11 @@ func TestCommandArgsDefault(t *testing.T) {
 	Arg1 = ""
 	Config = ""
 
-	args := commandArgs([]string{"-ver"})
-	if len(args) != 3 {
-		t.Fatalf("expected 3 args, got %d: %v", len(args), args)
-	}
-	if args[0] != "-charset" {
-		t.Errorf("expected -charset, got %q", args[0])
-	}
-	if args[1] != "filename=utf8" {
-		t.Errorf("expected filename=utf8, got %q", args[1])
-	}
-	if args[2] != "-ver" {
-		t.Errorf("expected -ver, got %q", args[2])
+	want := configArgs()
+	want = append(want, configParamArgs(testCwd)...)
+	want = append(want, "-charset", "filename=utf8", "-ver")
+	if got := commandArgs(testCwd, []string{"-ver"}); !slices.Equal(got, want) {
+		t.Errorf("commandArgs = %q, want %q", got, want)
 	}
 }
 
@@ -34,7 +31,7 @@ func TestCommandArgsWithArg1(t *testing.T) {
 	Arg1 = "/usr/bin/perl"
 	Config = ""
 
-	args := commandArgs([]string{"-ver"})
+	args := commandArgs(testCwd, []string{"-ver"})
 	found := false
 	for _, a := range args {
 		if a == "/usr/bin/perl" {
@@ -54,7 +51,7 @@ func TestCommandArgsWithConfig(t *testing.T) {
 	Arg1 = ""
 	Config = "/path/to/config"
 
-	args := commandArgs([]string{"-ver"})
+	args := commandArgs(testCwd, []string{"-ver"})
 	foundConfig, foundConfigPath := false, false
 	for i, a := range args {
 		if a == "-config" {
@@ -76,10 +73,10 @@ func TestCommandArgsWithBoth(t *testing.T) {
 	Arg1 = "/usr/bin/perl"
 	Config = "/path/to/config"
 
-	if commandArgs([]string{"-ver"})[0] != "/usr/bin/perl" {
-		t.Errorf("expected Arg1 first")
+	args := commandArgs(testCwd, []string{"-ver"})
+	if n := len(configArgs()); args[n] != "/usr/bin/perl" {
+		t.Errorf("expected Arg1 right after the config file arguments, got %q", args)
 	}
-	args := commandArgs([]string{"-ver"})
 	foundConfig := false
 	for i, a := range args {
 		if a == "-config" && i+1 < len(args) && args[i+1] == "/path/to/config" {

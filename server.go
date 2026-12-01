@@ -37,6 +37,7 @@ type Server struct {
 	cmdMtx     sync.Mutex // serializes Command and Shutdown
 	args       []string   // startup argv for every generation
 	cwd        string     // host working directory for every generation
+	extraVols  []string   // volumes that later commands named, mounted by every new generation
 	done       bool       // set by Close or Shutdown
 	restartErr error      // error from the last failed restart
 	generation *serverGeneration
@@ -52,6 +53,7 @@ type serverGeneration struct {
 	stdoutR  io.Closer
 	stdout   *bufio.Scanner
 	sio      *serverIO
+	vols     map[string]bool // keys of the volumes this generation mounts (Windows)
 	evalDone chan struct{}
 	evalErr  error
 }
@@ -172,16 +174,23 @@ func closeAll(closers ...io.Closer) error {
 // NewServer starts an interpreter that runs ExifTool with -stay_open. Its startup
 // arguments are [Arg1] and [Config] if set, then the stay_open options, then
 // commonArg after -common_args, so ExifTool applies commonArg to every command.
+// On Windows, configArgs come first and configParamArgs follow [Config].
 // Relative paths in later commands resolve against the working directory at the
 // time of this call. Call [Server.Shutdown] or [Server.Close] when done.
 func NewServer(commonArg ...string) (*Server, error) {
-	e := &Server{}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("exiftool: getwd: %w", err)
+	}
+	e := &Server{cwd: cwd}
+	e.args = append(e.args, configArgs()...)
 	if Arg1 != "" {
 		e.args = append(e.args, Arg1)
 	}
 	if Config != "" {
 		e.args = append(e.args, "-config", Config)
 	}
+	e.args = append(e.args, configParamArgs(cwd)...)
 	e.args = append(e.args, "-stay_open", "true", "-@", "-", "-common_args",
 		"-echo4", "{ready"+boundary+"}", "-charset", "filename=utf8")
 	e.args = append(e.args, commonArg...)
@@ -191,21 +200,15 @@ func NewServer(commonArg ...string) (*Server, error) {
 	return e, nil
 }
 
-// start creates a generation and starts its evaluator goroutine. The first call
-// records the working directory, and restarts reuse it.
+// start creates a generation in the working directory that NewServer recorded
+// and starts its evaluator goroutine.
 func (e *Server) start() error {
 	sio, err := newServerIO()
 	if err != nil {
 		return fmt.Errorf("failed to create pipes: %w", err)
 	}
-	if e.cwd == "" {
-		e.cwd, err = os.Getwd()
-		if err != nil {
-			_ = closeAll(sio.stdinR, sio.stdinW, sio.stdoutR, sio.stdoutW)
-			return fmt.Errorf("exiftool: getwd: %w", err)
-		}
-	}
-	mod, ws, err := newModuleAt(sio, e.cwd, nil)
+	vols := hostVolumes(e.cwd, append(append([]string(nil), e.args...), e.extraVols...))
+	mod, ws, err := newModuleAt(sio, e.cwd, nil, vols)
 	if err != nil {
 		_ = closeAll(sio.stdinR, sio.stdinW, sio.stdoutR, sio.stdoutW)
 		return fmt.Errorf("failed to create module: %w", err)
@@ -217,6 +220,10 @@ func (e *Server) start() error {
 	g := &serverGeneration{
 		mod: mod, wasi: ws, sio: sio, stdinW: sio.stdinW, stdoutR: sio.stdoutR,
 		stdout: newStayOpenStdoutScanner(sio.stdoutR), evalDone: make(chan struct{}),
+		vols: make(map[string]bool, len(vols)),
+	}
+	for _, v := range vols {
+		g.vols[v.key] = true
 	}
 	e.generation = g
 	args := append([]string(nil), e.args...)
@@ -308,6 +315,11 @@ func (e *Server) restart() {
 // overflow, and later commands still work. If a pipe fails or the interpreter
 // exits, Command restarts the interpreter before it returns the error. If that
 // restart fails, every later call returns the restart error.
+//
+// On Windows, the interpreter reaches the drives that existed when it started
+// and the UNC shares that earlier arguments named. When arg names a drive or
+// share that it cannot reach, Command first restarts the interpreter with that
+// volume added.
 func (e *Server) Command(arg ...string) ([]byte, error) {
 	e.cmdMtx.Lock()
 	defer e.cmdMtx.Unlock()
@@ -321,6 +333,16 @@ func (e *Server) Command(arg ...string) ([]byte, error) {
 		return nil, fmt.Errorf("server had a previous restart error: %w", err)
 	}
 	g := e.generation
+	if add := newVolumes(g.vols, arg); len(add) > 0 {
+		e.extraVols = append(e.extraVols, add...)
+		e.restart()
+		if err := e.restartErr; err != nil {
+			return nil, fmt.Errorf("exiftool: restart to add %v: %w", add, err)
+		}
+		if g = e.generation; g == nil {
+			return nil, errors.New("exiftool: server is closed")
+		}
+	}
 	// Drop stderr left over from earlier activity in this generation.
 	_, _ = g.sio.takeStderr(0)
 	for _, a := range arg {

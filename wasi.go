@@ -26,6 +26,7 @@ type wasiState struct {
 	guestIO guestIO
 	cwd     string          // guest path of the host cwd, which the guest chdirs to
 	ctx     context.Context // one-shot command context; context.Background for a Server
+	paths   *pathMap        // Windows path translation; nil on other platforms
 }
 
 // Xproc_exit panics with exitPanic{code} for the caller that runs the guest to

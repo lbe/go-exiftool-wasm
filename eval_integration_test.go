@@ -26,7 +26,7 @@ func evalTestPerl(script string, args ...string) (stdout []byte, err error) {
 		return nil, err
 	}
 	guestIO := newDirectIO(nil)
-	mod, ws, err := newModuleAt(guestIO, cwd, nil)
+	mod, ws, err := newModuleAt(guestIO, cwd, nil, hostVolumes(cwd, args))
 	if err != nil {
 		return nil, err
 	}

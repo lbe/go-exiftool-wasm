@@ -62,12 +62,6 @@ same jobs, and a tag also publishes a GitHub release once every test job passes.
 
 - Windows checks out with `core.autocrlf false`, because `TestConformanceFilesUnchanged` hashes the
   files byte for byte.
-- On Windows, CI skips seven conformance tests that pass absolute `t.TempDir()` paths:
-  `TestCommandWriteTag`, `TestCommandDeleteTag`, `TestCommandCopyTags`, `TestServerWriteTag`,
-  `TestServerDeleteTag`, `TestServerCopyTags` and `TestCommandFailureReturnsStdoutAndError`. The
-  guest rejects absolute Windows paths, and the conformance files cannot change.
-- Integration tests whose subject is an absolute path call `skipOnWindowsAbsolutePath`. Others pass
-  paths through `guestOperand` or `guestTempDir`, which give relative paths on Windows.
 
 Coverage leaves out `internal/zeroperl`, the generated wasm2go output. The Linux job uploads the
 report to [Codecov](https://codecov.io/gh/lbe/go-exiftool-wasm) and then runs
