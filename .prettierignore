@@ -16,7 +16,6 @@ coverage.html
 *.test
 
 # Non-formatted or hand-maintained
-Makefile
 dist.pl
 go.mod
 go.sum

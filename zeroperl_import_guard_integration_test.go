@@ -13,9 +13,9 @@ import (
 	"github.com/lbe/go-exiftool-wasm/internal/testutil"
 )
 
-// TestLegacyZeroperlImportPathRemoved guards that the wasm2go-generated module
-// is not importable at the historical github.com/lbe/go-exiftool-wasm/zeroperl path.
-// Consumers must use the main package API only.
+// TestLegacyZeroperlImportPathRemoved checks that a program outside this module
+// cannot import the wasm2go module at its old path,
+// github.com/lbe/go-exiftool-wasm/zeroperl. Callers use the exiftool package.
 func TestLegacyZeroperlImportPathRemoved(t *testing.T) {
 	t.Parallel()
 

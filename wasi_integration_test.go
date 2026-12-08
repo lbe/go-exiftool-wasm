@@ -167,8 +167,8 @@ unlink($file);
 	}
 }
 
-// TestCommandAbsolutePathUnderTemp verifies that absolute paths under os.TempDir()
-// work through the root preopen.
+// TestCommandAbsolutePathUnderTemp checks that an absolute path under
+// os.TempDir works through the root preopen.
 func TestCommandAbsolutePathUnderTemp(t *testing.T) {
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "sample.jpg")

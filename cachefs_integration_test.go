@@ -3,44 +3,39 @@
 package exiftool
 
 import (
+	"bytes"
 	"io"
 	"io/fs"
+	"strings"
 	"testing"
 
 	"github.com/lbe/cfsread"
 )
 
-// TestCachedFSIntegration reads through cachedFS from the real embedded
-// perlFSRoot. It checks that:
-//  1. The LZ4-compressed Carp.pm decompresses to Perl source that starts with
-//     "package Carp".
-//  2. A second read of the same file is a cache hit, as testMetrics records.
+// zstdMagic and lz4Magic start a Zstandard frame and an LZ4 frame.
+var (
+	zstdMagic = []byte{0x28, 0xB5, 0x2F, 0xFD}
+	lz4Magic  = []byte{0x04, 0x22, 0x4D, 0x18}
+)
+
+// TestCachedFSIntegration reads the embedded core Carp.pm through a cachedFS
+// over perlFSRoot. It checks that the file is stored Zstandard-compressed, that
+// it decompresses to Perl source with a "package Carp" line, and that a second
+// read is a cache hit.
 func TestCachedFSIntegration(t *testing.T) {
-	// Check if embed assets are compressed
-	subFS, err := fs.Sub(perlFSRoot, "embed/perl-wasi-prefix")
+	subFS, err := fs.Sub(perlFSRoot, "embed")
 	if err != nil {
 		t.Fatalf("fs.Sub failed: %v", err)
 	}
 
-	carpPath := findEmbeddedCarpPath(t, subFS)
+	carpPath := "perl-core/" + perlVersion + "/Carp.pm"
 
-	rawFile, err := subFS.Open(carpPath)
+	raw, err := fs.ReadFile(subFS, carpPath)
 	if err != nil {
-		t.Skipf("Carp.pm not found: %v", err)
+		t.Fatalf("read %s: %v", carpPath, err)
 	}
-
-	magic := make([]byte, 4)
-	if _, err = io.ReadFull(rawFile, magic); err != nil {
-		rawFile.Close()
-		t.Skipf("Cannot read magic bytes: %v", err)
-	}
-	rawFile.Close()
-
-	expectedMagic := []byte{0x04, 0x22, 0x4D, 0x18}
-	for i, b := range expectedMagic {
-		if magic[i] != b {
-			t.Skip("embed assets not yet compressed")
-		}
+	if !bytes.HasPrefix(raw, zstdMagic) {
+		t.Fatalf("embedded %s is not Zstandard-compressed", carpPath)
 	}
 
 	tm := &testMetrics{}
@@ -50,7 +45,6 @@ func TestCachedFSIntegration(t *testing.T) {
 	})
 	defer cfs.Close()
 
-	// First read - should decompress and cache
 	f1, err := cfs.Open(carpPath)
 	if err != nil {
 		t.Fatalf("First Open failed: %v", err)
@@ -62,16 +56,12 @@ func TestCachedFSIntegration(t *testing.T) {
 		t.Fatalf("First ReadAll failed: %v", err)
 	}
 
-	// Verify decompressed content
-	expected := "package Carp"
-	if len(data1) < len(expected) {
-		t.Fatalf("file too short: got %d bytes", len(data1))
-	}
-	if string(data1[:len(expected)]) != expected {
-		t.Errorf("got %q, want prefix %q", string(data1[:50]), expected)
+	// The file starts with zeroperl's notice header, so the package line is
+	// not first.
+	if !strings.Contains(string(data1), "\npackage Carp;") {
+		t.Errorf("decompressed %s has no package Carp line", carpPath)
 	}
 
-	// Check cache miss on first read
 	if tm.misses.Load() != 1 {
 		t.Errorf("after first read: misses = %d, want 1", tm.misses.Load())
 	}
@@ -79,7 +69,6 @@ func TestCachedFSIntegration(t *testing.T) {
 		t.Errorf("after first read: hits = %d, want 0", tm.hits.Load())
 	}
 
-	// Second read - should be a cache hit
 	f2, err := cfs.Open(carpPath)
 	if err != nil {
 		t.Fatalf("Second Open failed: %v", err)
@@ -91,7 +80,6 @@ func TestCachedFSIntegration(t *testing.T) {
 		t.Fatalf("Second ReadAll failed: %v", err)
 	}
 
-	// Check cache hit on second read
 	if tm.misses.Load() != 1 {
 		t.Errorf("after second read: misses = %d, want 1", tm.misses.Load())
 	}
@@ -99,31 +87,36 @@ func TestCachedFSIntegration(t *testing.T) {
 		t.Errorf("after second read: hits = %d, want 1", tm.hits.Load())
 	}
 
-	// Verify both reads returned the same data
 	if string(data1) != string(data2) {
 		t.Errorf("data mismatch between first and second read")
 	}
 }
 
-func findEmbeddedCarpPath(t *testing.T, fsys fs.FS) string {
-	t.Helper()
-
-	var carpPath string
-	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+// TestEmbeddedFilesReadAsPlainContent reads every embedded file through perlFS
+// and checks that none still starts with a Zstandard or LZ4 frame. A file
+// compressed with a codec that perlFS does not decode, or compressed twice,
+// would reach Perl as compressed bytes.
+func TestEmbeddedFilesReadAsPlainContent(t *testing.T) {
+	fsys := perlFS()
+	var n int
+	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return err
 		}
-		if d.Name() == "Carp.pm" {
-			carpPath = path
-			return fs.SkipAll
+		if bytes.HasPrefix(data, zstdMagic) || bytes.HasPrefix(data, lz4Magic) {
+			t.Errorf("%s reads as compressed data", name)
 		}
+		n++
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk embed tree: %v", err)
+		t.Fatalf("walk perlFS: %v", err)
 	}
-	if carpPath == "" {
-		t.Skip("Carp.pm not found in embedded perl-wasi-prefix")
+	if n == 0 {
+		t.Fatal("perlFS has no files")
 	}
-	return carpPath
 }

@@ -9,33 +9,35 @@
 [![codecov](https://codecov.io/gh/lbe/go-exiftool-wasm/branch/main/graph/badge.svg)](https://codecov.io/gh/lbe/go-exiftool-wasm)
 
 This Go library runs [ExifTool](https://exiftool.org/) in-process.
-[zeroperl](https://github.com/uswriting/zeroperl) compiles Perl to WebAssembly, wasm2go translates
-that module to native Go, and [wasm2go-wasi-host](https://github.com/lbe/wasm2go-wasi-host) provides
-its WASI system calls. You do not need a system `exiftool` binary or a Perl install.
+[zeroperl](https://github.com/lbe/zeroperl) compiles the Perl interpreter to WebAssembly, wasm2go
+translates that module to native Go, and
+[wasm2go-wasi-host](https://github.com/lbe/wasm2go-wasi-host) provides its WASI system calls. You do
+not need a system `exiftool` binary or a Perl install.
 
 ExifTool is written by Phil Harvey. See [exiftool.org](https://exiftool.org/) and
 [exiftool/exiftool](https://github.com/exiftool/exiftool).
 
 ## Design
 
-**Everything ships in the module.** The Perl standard library, ExifTool and the interpreter live
-under `embed/` and `internal/zeroperl/`. The Perl tree is stored LZ4-compressed, and
-[`perlFS()`](exiftool.go) decompresses each file on first read into a 2000-entry LRU cache
-([`lbe/cfsread`](https://pkg.go.dev/github.com/lbe/cfsread)).
+**Everything ships in the module.** The interpreter is in `internal/zeroperl/`. ExifTool is in
+`embed/perl-wasi-prefix/`, and Perl's core modules are in `embed/perl-core/`. Both trees are stored
+Zstandard-compressed, and [`perlFS()`](exiftool.go) decompresses each file on its first read into a
+2000-entry LRU cache ([`lbe/cfsread`](https://pkg.go.dev/github.com/lbe/cfsread)).
 
 **The guest sees the host filesystem.** `buildModuleConfig` configures
 [`wasm2go-wasi-host`](https://github.com/lbe/wasm2go-wasi-host) with one writable preopen of host
-`/`, so a guest path is the same as the host path. Read-only mounts at `/lib` and `/bin` hold the
-embedded Perl tree, and `/dev` holds `/dev/null`. Before ExifTool runs, the guest changes to the
-caller's working directory. On Windows the package translates every Windows path spelling at the
-WASI boundary instead; see [Supported platforms](#supported-platforms).
+`/`, so a guest path is the same as the host path. Read-only mounts hold the embedded files: `/lib`
+and `/bin` hold ExifTool, `/zeroperl/lib/5.16.3` holds Perl's core modules, and `/dev` holds
+`/dev/null`. Before ExifTool runs, the guest changes to the caller's working directory. On Windows
+the package translates every Windows path spelling at the WASI boundary instead; see
+[Supported platforms](#supported-platforms).
 
 **One implementation on Linux, macOS, Windows and FreeBSD.** CI runs the full suite on each of them.
 See [Supported platforms](#supported-platforms).
 
-**Start-up costs about 0.4 s.** That is the time to initialize the Perl runtime on a 24-core x86-64
-Linux host. For many files, use `NewServer` and `Server.Command`. They keep one ExifTool running
-with `-stay_open` and pay the start-up cost once.
+**Start-up takes about 0.3 s.** That is the time to start the interpreter and load ExifTool on a
+24-core x86-64 Linux host. For many files, use `NewServer` and `Server.Command`. They keep one
+ExifTool running with `-stay_open` and pay the start-up cost once.
 
 ## Requirements
 
@@ -79,7 +81,7 @@ test it holds: `*_test.go` is a unit test with no build tag, `*_integration_test
 
 The `conformance_*_test.go` files hold immutable tests that check this package against
 github.com/ncruces/go-exiftool. The full suite runs them against this package, and
-`make conformance-ncruces` runs them against ncruces; see [TESTING.md](TESTING.md).
+`go tool mage conformanceNcruces` runs them against ncruces; see [TESTING.md](TESTING.md).
 
 Run the unit tests:
 
@@ -93,53 +95,38 @@ Run the full suite, as CI does:
 go test -tags=integration,e2e -race ./... -count=1
 ```
 
-`make test-race ARGS="-count=1"` runs the same suite, and `make lint` runs golangci-lint.
+The development tasks run with [Mage](https://magefile.org), which works the same on Linux, macOS,
+Windows and FreeBSD and needs no install: `go tool mage testRace` runs the same suite, and
+`go tool mage lint` runs golangci-lint. `go tool mage -l` lists every target, and
+[TESTING.md](TESTING.md) describes them.
 
-### Refreshing `embed/` from zeroperl
+### Refreshing zeroperl
 
-The generated zeroperl Go source and the Perl install prefix come from
-[zeroperl](https://github.com/uswriting/zeroperl). Follow the Build section of that repository with
-Docker or Apple Container. Build the image, run the container, and copy `/artifacts` to a host
-directory such as `./output/`.
-
-Copy these files from the build output into this repository:
-
-| Artifact from zeroperl output     | Path in go-exiftool             |
-| --------------------------------- | ------------------------------- |
-| `zeroperl.go`                     | `internal/zeroperl/zeroperl.go` |
-| `perl-wasi-prefix/` (entire tree) | `embed/perl-wasi-prefix/`       |
-
-Use the generated `zeroperl.go` unless you mean to switch runtimes. The package loads the ExifTool
-script from `embed/perl-wasi-prefix/bin/exiftool`.
-
-wasm2go built `internal/zeroperl/zeroperl.go` with `-embed`, and the module data sits next to it in
-`zeroperl.dat`. Do not edit either file by hand.
-
-After you copy `perl-wasi-prefix/` into `embed/` or run `dist.pl` (below), and before you compress,
-copy the Perl files of this repository into the tree. Both procedures replace the whole tree, so
-they remove these files:
+`go tool mage zeroperlUpdate` runs
+[`internal/cmd/zeroperl-update`](internal/cmd/zeroperl-update/main.go), which builds zeroperl from
+source and refreshes `internal/zeroperl/` and `embed/perl-core/`. By default it builds tag `v0.3.0`
+of `github.com/lbe/zeroperl`. `-repo` takes another repository URL or path, and `-ref` another tag
+or branch:
 
 ```bash
-cp -r perl-wasi/lib/perl5/. embed/perl-wasi-prefix/lib/perl5/
+go run ./internal/cmd/zeroperl-update [-repo URL|PATH] [-ref TAG|BRANCH]
 ```
 
-`perl-wasi/lib/perl5/ExifToolWasm/windows_config` is the config file that makes ExifTool on Windows
-spell file names and `FilePath` as native ExifTool does. Check a changed Perl file with `perltidy`
-and with `perlcritic --severity 3`.
+The host needs Go and git, and no container runtime. A build takes about an hour. The command:
 
-Then compress the tree in place with LZ4:
+1. Clones the zeroperl source and its submodules.
+2. Runs zeroperl's `build.sh` for Perl 5.16.3 with no Perl library inside the module
+   (`ZEROPERL_EMBED_PREFIX=false`). The build runs in a rungvx (gVisor) sandbox, where `docker.pl`
+   stands in for docker.
+3. Copies `zeroperl.wasm`, `LICENSE` and `THIRD_PARTY_NOTICES.md` into `internal/zeroperl/`.
+4. Translates `zeroperl.wasm` with the latest wasm2go (`-embed -unsafe`) into `zeroperl.go` and
+   `zeroperl.dat`, and runs gofmt on `zeroperl.go`.
+5. Copies Perl's core modules into `embed/perl-core/5.16.3/` and compresses them with
+   `cfsread-compress -codec=zstd -level=best`. It leaves out Perl's tests, which are the `.t` files
+   and the `t/` directories, and the build's ExifTool files, because `dist.pl` installs ExifTool.
 
-```bash
-go run github.com/lbe/cfsread/cmd/cfsread-lz4 embed/perl-wasi-prefix
-```
-
-The command keeps file names. It skips files that are already compressed or that do not shrink, so
-you can run it again safely.
-
-The zeroperl README also lists build arguments such as `PERL_VERSION`, `EXIFTOOL_VERSION`,
-`BUILD_EXIFTOOL` and the memory and stack sizes. Each refresh fixes the prefix layout, for example
-`lib/perl5` and `lib/perl5/wasm32-wasi`. `exiftoolEvalWrapper` adds those paths to `@INC` when it
-runs ExifTool.
+The guest finds the core modules at `/zeroperl/lib/5.16.3`, a directory in Perl's compiled-in
+`@INC`. Do not edit `internal/zeroperl/` or `embed/perl-core/` by hand.
 
 ### Building the ExifTool prefix with `dist.pl`
 
@@ -154,6 +141,27 @@ It picks the version from the first of these that is set:
 1. `--exiftool-version`
 2. The `EXIFTOOL_VERSION` environment variable
 3. The latest version listed on `https://exiftool.org/history.html`
+
+`dist.pl` replaces the whole tree. Then copy the Perl files of this repository into it:
+
+```bash
+cp -r perl-wasi/lib/perl5/. embed/perl-wasi-prefix/lib/perl5/
+```
+
+`perl-wasi/lib/perl5/ExifToolWasm/windows_config` is the config file that makes ExifTool on Windows
+spell file names and `FilePath` as native ExifTool does. Check a changed Perl file with `perltidy`
+and with `perlcritic --severity 3`.
+
+Then compress the tree in place with Zstandard:
+
+```bash
+go run github.com/lbe/cfsread/cmd/cfsread-compress -codec=zstd -level=best embed/perl-wasi-prefix
+```
+
+The command keeps file names. It skips files that are already compressed or that do not shrink, so
+you can run it again safely. `exiftoolEvalWrapper` adds `lib/perl5` and `lib/perl5/wasm32-wasi` of
+this tree to `@INC` when it runs ExifTool, and the package loads the ExifTool script from
+`embed/perl-wasi-prefix/bin/exiftool`.
 
 ## Supported platforms
 
@@ -181,12 +189,30 @@ remaining differences.
 host paths. ExifTool can write or overwrite any file the process can, with flags such as
 `-overwrite_original` or `-o <outfile>`.
 
+## Time zones
+
+ExifTool reads and writes dates in the host's local time, as native ExifTool does. The guest follows
+the rules of the C library that native Perl uses on Linux, macOS, FreeBSD and Windows:
+
+- `TZ` means what it means to native Perl on the host. On Linux, `TZDIR` is read too.
+- With `TZ` unset, Linux, macOS and FreeBSD use `/etc/localtime`, and Windows uses the system time
+  zone.
+- On Windows, as with native Perl, `TZ` takes the C runtime's form, such as `CST6CDT`. Zone names
+  such as `America/Chicago` need zone files, which Windows does not have.
+- `-api TimeZone=...` works as it does in native ExifTool.
+- A `Server` reads `TZ` when it starts.
+
+On other systems the guest uses UTC. zeroperl's
+[LIMITATIONS.md](https://github.com/lbe/zeroperl/blob/main/LIMITATIONS.md) lists the remaining
+differences from native Perl.
+
 ## Known limitations
 
 - The guest resolves `..` after a symlink lexically, but native ExifTool follows the symlink first.
   Pass clean paths.
-- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
-  On Windows only `\dev\null` on the working directory's drive is hidden.
+- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin`, `/dev` and
+  `/zeroperl/lib/5.16.3`. On Windows `\dev\null` and `\zeroperl\lib\5.16.3` on the working
+  directory's drive are hidden.
 - On Windows, the guest's Perl does not report `MSWin32` as its platform, so ExifTool does not
   extract Windows-only tags such as `FileCreateDate` and `FileAttributes`, and reports Unix-style
   tags such as `FileInodeChangeDate` instead.
@@ -202,9 +228,11 @@ host paths. ExifTool can write or overwrite any file the process can, with flags
   [Supported platforms](https://github.com/lbe/wasm2go-wasi-host#supported-platforms) section.
 - A failed command returns a plain error, not an `*exec.ExitError`, so there is no `ExitCode()` or
   `Stderr` field. The error text includes stderr.
-- `Exec` is kept for compatibility but ignored. ExifTool always runs in-process.
+- The package keeps `Exec` for compatibility but ignores it. ExifTool always runs in-process.
 
 ## License
 
-See [LICENSE](LICENSE). ExifTool and the other embedded components carry their own licenses under
-`embed/`.
+This package is under the MIT license; see [LICENSE](LICENSE). ExifTool and Perl are free software
+under the same terms as Perl. zeroperl's license and its third-party notices, which cover Perl and
+the libraries in the interpreter, are in [`internal/zeroperl/LICENSE`](internal/zeroperl/LICENSE)
+and [`internal/zeroperl/THIRD_PARTY_NOTICES.md`](internal/zeroperl/THIRD_PARTY_NOTICES.md).

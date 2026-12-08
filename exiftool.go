@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -18,11 +20,20 @@ import (
 	wasihost "github.com/lbe/wasm2go-wasi-host"
 )
 
-// perlFSRoot is the embedded perl-wasi-prefix tree. Its files are LZ4-compressed;
-// read them through [perlFS], which decompresses them.
+// perlFSRoot holds the embedded Perl trees: embed/perl-wasi-prefix, which holds
+// ExifTool, and embed/perl-core, which holds Perl's core modules. Their files
+// are Zstandard-compressed. Read them through [perlFS], which decompresses them.
 //
-//go:embed all:embed/perl-wasi-prefix
+//go:embed all:embed/perl-wasi-prefix all:embed/perl-core
 var perlFSRoot embed.FS
+
+// perlVersion is the Perl version of zeroperl. guestCoreLibDir is the directory
+// of Perl's core modules in Perl's compiled-in @INC. The guest finds the
+// embedded embed/perl-core/<perlVersion> tree there.
+const (
+	perlVersion     = "5.16.3"
+	guestCoreLibDir = "/zeroperl/lib/" + perlVersion
+)
 
 // perlCachedFS is the cachedFS that perlFS creates once per process.
 var (
@@ -107,17 +118,17 @@ func (devNullFileInfo) ModTime() time.Time { return time.Time{} }
 func (devNullFileInfo) IsDir() bool        { return false }
 func (devNullFileInfo) Sys() any           { return nil }
 
-// perlFS returns the process-wide cachedFS over the embedded perl-wasi-prefix
-// tree. The first call creates it with a 2000-entry LRU cache. cachedFS
-// decompresses each LZ4 file on its first read and serves later reads from the
-// cache. perlFS panics if the embedded tree is missing.
+// perlFS returns the process-wide cachedFS over the embed directory of
+// perlFSRoot. The first call creates it with a 2000-entry LRU cache. cachedFS
+// decompresses each file on its first read and serves later reads from the
+// cache. perlFS panics if the embedded trees are missing.
 func perlFS() fs.FS {
 	perlCachedFSOnce.Do(func() {
-		sub, err := fs.Sub(perlFSRoot, "embed/perl-wasi-prefix")
+		sub, err := fs.Sub(perlFSRoot, "embed")
 		if err != nil {
 			panic("exiftool: embedded perl filesystem unavailable: " + err.Error())
 		}
-		perlCachedFS = newCachedFS("perl-wasi-prefix", sub, cfsread.Options{
+		perlCachedFS = newCachedFS("embed", sub, cfsread.Options{
 			MaxEntries: 2000,
 		})
 	})
@@ -169,22 +180,30 @@ func guestRoot(cwd string) (hostRoot, guestCwd string) {
 //   - "/": a writable preopen of hostRoot (see guestRoot); on Linux, macOS and
 //     FreeBSD hostRoot is "/", so a guest path is the host path
 //   - "/dev": devNullFS, read-only
+//   - guestCoreLibDir: coreFS, read-only; it hides the host directory with the
+//     same name
 //   - "/work": workFS, read-only, if workFS is not nil
 //   - each volume in vols at its guest path, writable; only Windows has any
 //
-// It also enables the wall and monotonic clocks, nanosleep and crypto/rand.
-func buildModuleConfig(hostRoot string, libFS, binFS, workFS fs.FS, vols []volumeMount) (*wasihost.ModuleConfig, moduleFDs) {
+// It also enables the wall and monotonic clocks, nanosleep and crypto/rand, and
+// sets the time zone environment from timeZoneEnv, so that local time in the
+// guest follows the host as it does for native Perl.
+func buildModuleConfig(hostRoot string, libFS, binFS, coreFS, workFS fs.FS, vols []volumeMount) (*wasihost.ModuleConfig, moduleFDs) {
 	moduleCfg := wasihost.NewModuleConfig().
 		WithReadOnlyFS(guestLibDir, libFS).
 		WithReadOnlyFS(guestBinDir, binFS).
 		WithHostDirectoryPreopen("/", hostRoot).
 		WithReadOnlyFS("/dev", devNullFS{}).
+		WithReadOnlyFS(guestCoreLibDir, coreFS).
 		WithSysWalltime().
 		WithSysNanotime().
 		WithSysNanosleep().
 		WithRandSource(rand.Reader)
+	for _, e := range timeZoneEnv(runtime.GOOS, os.LookupEnv, systemTimeZone) {
+		moduleCfg = moduleCfg.WithEnv(e.key, e.value)
+	}
 	fds := moduleFDs{root: firstPreopenFD + 2, dev: firstPreopenFD + 3, vols: make(map[string]int32, len(vols))}
-	next := int32(firstPreopenFD + 4)
+	next := int32(firstPreopenFD + 5)
 
 	if workFS != nil {
 		moduleCfg = moduleCfg.WithReadOnlyFS("/work", workFS)
@@ -204,18 +223,22 @@ func buildModuleConfig(hostRoot string, libFS, binFS, workFS fs.FS, vols []volum
 func newModuleAt(gio guestIO, cwd string, workFS fs.FS, vols []volumeMount) (*wasm2go.Module, *wasiState, error) {
 	cwd = filepath.Clean(cwd)
 	hostRoot, guestCwd := guestRoot(cwd)
-	libFS, err := fs.Sub(perlFS(), "lib")
+	libFS, err := fs.Sub(perlFS(), "perl-wasi-prefix/lib")
 	if err != nil {
 		return nil, nil, fmt.Errorf("exiftool: sub lib: %w", err)
 	}
-	binFS, err := fs.Sub(perlFS(), "bin")
+	binFS, err := fs.Sub(perlFS(), "perl-wasi-prefix/bin")
 	if err != nil {
 		return nil, nil, fmt.Errorf("exiftool: sub bin: %w", err)
+	}
+	coreFS, err := fs.Sub(perlFS(), "perl-core/"+perlVersion)
+	if err != nil {
+		return nil, nil, fmt.Errorf("exiftool: sub perl-core: %w", err)
 	}
 
 	ws := &wasiState{cwd: guestCwd, ctx: context.Background()}
 	mod := wasm2go.New(ws, ws)
-	moduleCfg, fds := buildModuleConfig(hostRoot, libFS, binFS, workFS, vols)
+	moduleCfg, fds := buildModuleConfig(hostRoot, libFS, binFS, coreFS, workFS, vols)
 	initWASIState(ws, mod, gio, moduleCfg)
 
 	mod.X_initialize()

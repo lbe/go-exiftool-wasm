@@ -1,10 +1,11 @@
 # Architecture: go-exiftool-wasm
 
 Package `exiftool` runs [ExifTool](https://exiftool.org/) in-process.
-[zeroperl](https://github.com/uswriting/zeroperl) compiles Perl and ExifTool to WebAssembly, wasm2go
+[zeroperl](https://github.com/lbe/zeroperl) compiles the Perl interpreter to WebAssembly, wasm2go
 translates the module to native Go, and
-[wasm2go-wasi-host](https://github.com/lbe/wasm2go-wasi-host) implements its WASI system calls. At
-run time there is no WASM interpreter, no host Perl and no `exiftool` binary.
+[wasm2go-wasi-host](https://github.com/lbe/wasm2go-wasi-host) implements its WASI system calls.
+ExifTool and Perl's core modules are embedded files that the guest reads through read-only mounts.
+At run time there is no WASM interpreter, no host Perl and no `exiftool` binary.
 
 ## Goals and constraints
 
@@ -28,13 +29,14 @@ flowchart TB
     MODCFG["exiftool.go<br/>mount layout, module setup, eval"]
     WASI["wasi.go<br/>wasiState, proc_exit, stdio adapters"]
     IO["io.go / serverIO<br/>guestIO backends"]
-    CFS["cachefs.go<br/>LZ4 + LRU over embed.FS"]
+    CFS["cachefs.go<br/>Zstandard + LRU over embed.FS"]
   end
   subgraph deps [Dependencies]
     ZP["internal/zeroperl<br/>wasm2go output + zeroperl.dat"]
     HOST["wasm2go-wasi-host<br/>WASI preview1 syscalls, preopens"]
     CFSR["lbe/cfsread"]
-    EMB["embed/perl-wasi-prefix<br/>Perl stdlib + ExifTool (LZ4)"]
+    EMB["embed/perl-wasi-prefix<br/>ExifTool (Zstandard)"]
+    CORE["embed/perl-core<br/>Perl core modules (Zstandard)"]
   end
 
   API --> CMD
@@ -48,25 +50,31 @@ flowchart TB
   MODCFG --> ZP
   CFS --> CFSR
   CFS --> EMB
+  CFS --> CORE
   ZP -. "WASI imports" .-> WASI
 ```
 
 ## Source files
 
-| File                | Responsibility                                                                                                                                  |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init.go`           | Package documentation; `Exec`, `Arg1`, `Config`                                                                                                 |
-| `cmd.go`            | `Command`, `CommandContext`, `exitError`; one-shot eval and `-json` per-file error detection                                                    |
-| `server.go`         | `Server`, interpreter generations, `serverIO` (pipes, bounded stderr, framing), stay_open protocol, restart after I/O failure                   |
-| `exiftool.go`       | `go:embed` of the Perl prefix, `perlFS`, argv prefix (`Arg1`/`Config`/charset), mount layout (`buildModuleConfig`), `newModuleAt`, `evalModule` |
-| `wasi.go`           | `wasiState` (embeds `wasihost.State`, holds the guest cwd), `exitPanic`, `cancelPanic`, stdin/stdout/stderr adapters                            |
-| `hostpath*.go`      | Per-OS mount names and wrapper setup; on Windows, volume mounts, the argument scan for volumes, and the Win32 path resolver (`pathMap`)         |
-| `wasi_windows.go`   | Windows overrides of the ten `path_*` system calls, which translate each guest path through `pathMap`                                           |
-| `io.go`             | `guestIO` interface and the in-memory `directIO` backend                                                                                        |
-| `cachefs.go`        | `cachedFS`: `fs.FS` wrapper that decompresses LZ4 and caches in an LRU (via `cfsread`)                                                          |
-| `decode.go`         | `Unmarshal` for line-oriented `Key: value` output                                                                                               |
-| `internal/zeroperl` | Generated wasm2go module (`zeroperl.go`, `zeroperl.dat`); never edited by hand                                                                  |
-| `internal/testutil` | Test helpers (`Root`, `SampleJPEG`)                                                                                                             |
+| File                           | Responsibility                                                                                                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init.go`                      | Package documentation; `Exec`, `Arg1`, `Config`                                                                                                |
+| `cmd.go`                       | `Command`, `CommandContext`, `exitError`; one-shot eval and `-json` per-file error detection                                                   |
+| `server.go`                    | `Server`, interpreter generations, `serverIO` (pipes, bounded stderr, framing), stay_open protocol, restart after I/O failure                  |
+| `exiftool.go`                  | `go:embed` of the Perl trees, `perlFS`, argv prefix (`Arg1`/`Config`/charset), mount layout (`buildModuleConfig`), `newModuleAt`, `evalModule` |
+| `wasi.go`                      | `wasiState` (embeds `wasihost.State`, holds the guest cwd), `exitPanic`, `cancelPanic`, stdin/stdout/stderr adapters                           |
+| `hostpath*.go`                 | Per-OS mount names and wrapper setup; on Windows, volume mounts, the argument scan for volumes, and the Win32 path resolver (`pathMap`)        |
+| `wasi_windows.go`              | Windows overrides of the ten `path_*` system calls, which translate each guest path through `pathMap`                                          |
+| `tz*.go`                       | Guest time zone environment (`timeZoneEnv`); on Windows, the system zone from `GetTimeZoneInformation`                                         |
+| `io.go`                        | `guestIO` interface and the in-memory `directIO` backend                                                                                       |
+| `cachefs.go`                   | `cachedFS`: `fs.FS` wrapper that decompresses Zstandard files and caches them in an LRU, with `cfsread`                                        |
+| `decode.go`                    | `Unmarshal` for line-oriented `Key: value` output                                                                                              |
+| `internal/zeroperl`            | Generated wasm2go module (`zeroperl.go`, `zeroperl.dat`); never edited by hand                                                                 |
+| `internal/cmd/zeroperl-update` | `go tool mage zeroperlUpdate`: builds zeroperl in a rungvx sandbox and refreshes `internal/zeroperl` and `embed/perl-core`                     |
+| `dist.pl`                      | Builds and minifies ExifTool into `embed/perl-wasi-prefix`                                                                                     |
+| `perl-wasi/lib/perl5`          | Perl files of this repository, copied into `embed/perl-wasi-prefix` after `dist.pl`; holds `ExifToolWasm/windows_config`                       |
+| `magefiles/magefile.go`        | Mage targets for tests, lint, format, coverage, conformance and the zeroperl refresh                                                           |
+| `internal/testutil`            | Test helpers (`Root`, `SampleJPEG`)                                                                                                            |
 
 ## Guest module
 
@@ -86,6 +94,18 @@ On Windows the two directories are `/:lib` and `/:bin` (see [Windows paths](#win
 package copies strings and the argv array into guest memory with `Xmalloc` and frees them with
 `Xfree`.
 
+**Time zone.** zeroperl keeps the guest on UTC unless `ZEROPERL_TZ_RULES` is set. `timeZoneEnv`
+gives the guest an environment that makes its local time follow the host, as for native Perl:
+
+- `ZEROPERL_TZ_RULES` names the rules of the host OS: `linux`, `darwin`, `freebsd` or `windows`
+- `TZ` from the host, if it is set
+- `TZDIR` from the host, on Linux only
+- `ZEROPERL_TZ_WINDOWS`, on Windows only: the system zone from `GetTimeZoneInformation`
+
+On Linux, macOS and FreeBSD the guest reads the host's zone files, such as `/etc/localtime`, through
+the root preopen. The Windows rules read no files. `buildModuleConfig` reads the host environment
+each time it builds a module, so a `Server` keeps the `TZ` of its generation's start.
+
 **Exit model.** `wasiState.Xproc_exit` panics with `exitPanic{code}`. Each place that runs the guest
 recovers that panic: `evalModule`, `initModule` and the Server evaluator goroutine. Any other panic
 propagates. A `wasihost.State` is not safe for concurrent use, so one goroutine drives each module.
@@ -99,16 +119,18 @@ flowchart LR
     G_LIB["/lib (/:lib on Windows)"]
     G_BIN["/bin (/:bin on Windows)"]
     G_DEV["/dev"]
+    G_CORE["/zeroperl/lib/5.16.3"]
   end
   subgraph hostside [Backing]
     HOST_ROOT["host / (writable)"]
-    PERL["perlFS: embedded prefix (read-only)"]
+    PERL["perlFS: embedded trees (read-only)"]
     NULL["devNullFS (read-only)"]
   end
   G_ROOT --> HOST_ROOT
   G_LIB --> PERL
   G_BIN --> PERL
   G_DEV --> NULL
+  G_CORE --> PERL
 ```
 
 `buildModuleConfig` in `exiftool.go` sets up these mounts, in this order. wasm2go-wasi-host numbers
@@ -119,13 +141,25 @@ preopens from fd 3 in the order they are added.
 | `guestLibDir`, `guestBinDir` | read-only `fs.FS`            | `perlFS()` subtrees; `/lib` and `/bin`, or `/:lib` and `/:bin` on Windows |
 | `/`                          | writable host dir preopen    | host `/`, so a guest path is the same as the host path; on Windows, below |
 | `/dev`                       | read-only `fs.FS`            | `devNullFS` (`/dev/null`)                                                 |
+| `guestCoreLibDir`            | read-only `fs.FS`            | `perlFS()` subtree `perl-core/5.16.3`; `/zeroperl/lib/5.16.3` on every OS |
 | `/work`                      | read-only `fs.FS` (optional) | `workFS` parameter; every current caller passes `nil`                     |
 | `/:c`, `/:unc/server/share`  | writable host dir preopen    | Windows only: one per volume, such as `C:\` or `\\server\share\`          |
+
+Perl's compiled-in `@INC` fixes `guestCoreLibDir`: Perl finds its core modules in
+`/zeroperl/lib/5.16.3` and `/zeroperl/lib/5.16.3/wasm32-wasi` before `exiftoolEvalWrapper` runs. So
+unlike `guestLibDir` and `guestBinDir`, it has no Windows-only name.
 
 wasm2go-wasi-host resolves each guest path through the longest matching preopen, so the embedded
 mounts take precedence over the root preopen for their prefixes. A writable host preopen confines
 symlinks to its host root with `EvalSymlinks`. When the host root is `/`, every resolved path is
 inside it, so the check never fails. Operands need no extra preopens.
+
+**Embedded trees.** `perlFS()` is one `cachedFS` per process over `embed/`, with a 2000-entry LRU.
+It serves `embed/perl-wasi-prefix` (ExifTool, from `dist.pl`) and `embed/perl-core` (Perl's core
+modules, from `go tool mage zeroperlUpdate`). The binary stores the files Zstandard-compressed, and
+`cachedFS` decompresses each one on its first read. `cachedFS` owns the Zstandard decoder and closes
+it in `Close`; the process-wide `perlFS()` instance is never closed. README.md describes both
+refresh procedures.
 
 ### Windows paths
 
@@ -160,7 +194,7 @@ this:
    collapsed UNC path maps to a share only when that share has a mount. The host never resolves a
    path through its root preopen on Windows.
 
-`guestRoot` still maps the working directory to the guest cwd: the root preopen is the volume of the
+`guestRoot` still maps the working directory to the guest cwd. The root preopen is the volume of the
 working directory, and the guest cwd is the rest of the path with `/` separators. A `Server` keeps
 that cwd for its lifetime, as a native `-stay_open` exiftool process keeps its own. Its generation
 records the volumes it mounts, and `Server.Command` restarts the generation once when its arguments
@@ -171,8 +205,9 @@ a `path_*` method that `wasiState` does not override.
 
 - The guest resolves `..` after a symlink lexically, but native ExifTool follows the symlink first.
   Pass clean paths.
-- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin` and `/dev`.
-  On Windows only `\dev\null` on the working directory's drive is hidden.
+- On Linux, macOS and FreeBSD the embedded mounts hide host files under `/lib`, `/bin`, `/dev` and
+  `/zeroperl/lib/5.16.3`. On Windows `\dev\null` and `\zeroperl\lib\5.16.3` on the working
+  directory's drive are hidden.
 - On Windows, the guest's `$^O` is not `MSWin32`, so ExifTool skips Windows-only tags such as
   `FileCreateDate` and `FileAttributes`.
 - On Windows, NTFS alternate data streams are not supported. wasi-libc strips a leading `./`, so
@@ -181,11 +216,7 @@ a `path_*` method that `wasiState` does not override.
   only there has no mount unless an earlier argument named it.
 - A failed command returns a plain error, not an `*exec.ExitError`, so there is no `ExitCode()` or
   `Stderr` field. The error text includes stderr.
-- `Exec` is kept for compatibility but ignored. ExifTool always runs in-process.
-
-**Embedded tree.** `perlFS()` is one `cachedFS` per process over `embed/perl-wasi-prefix`, with a
-2000-entry LRU. The binary stores the files LZ4-compressed, and `cachedFS` decompresses each one on
-first read. README.md describes the `cfsread-lz4` step.
+- The package keeps `Exec` for compatibility but ignores it. ExifTool always runs in-process.
 
 ## I/O
 
@@ -253,7 +284,7 @@ sequenceDiagram
 run, `wasiState` checks `ctx` in `nanosleep`, `fd_read` and `fd_write`. Once `ctx` is done, the next
 such call panics with `cancelPanic`, and `CommandContext` returns the stdout written so far and
 `ctx.Err()`. Guest code that makes none of those calls runs until it makes one. A `Server` uses
-`context.Background()`. Each call pays the full interpreter start-up cost, about 0.4 s. `Server`
+`context.Background()`. Each call pays the full interpreter start-up cost, about 0.3 s. `Server`
 exists to pay it once.
 
 ## Server (stay_open)
@@ -314,5 +345,6 @@ See [TESTING.md](TESTING.md). The file suffix and build tag mark each test kind:
 unit tests, `*_integration_test.go` with `integration`, and `*_e2e_test.go` with `e2e`. CI runs all
 of them under `-race` on Linux, macOS, Windows and FreeBSD, and golangci-lint runs with both tags
 and again with `ncruces`. README.md describes how to rebuild the embedded tree with `dist.pl` and
-`cfsread-lz4`. The immutable conformance suite, `conformance_*_test.go`, runs the same public-API
-tests against this package (`integration` tag) and against ncruces/go-exiftool (`ncruces` tag).
+`cfsread-compress`. The immutable conformance suite, `conformance_*_test.go`, runs the same
+public-API tests against this package (`integration` tag) and against ncruces/go-exiftool (`ncruces`
+tag).

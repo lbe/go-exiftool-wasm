@@ -12,9 +12,8 @@ import (
 // Category 1: cold start (full lifecycle inside the b.N loop)
 // ---------------------------------------------------------------------------
 
-// BenchmarkCommand_Version measures the full cold-start cost of a single-shot
-// Command invocation: wasm2go native module setup, Perl init, execution,
-// and teardown.
+// BenchmarkCommand_Version measures one Command call from start to finish:
+// module setup, Perl start-up, the -ver command and teardown.
 func BenchmarkCommand_Version(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -24,7 +23,7 @@ func BenchmarkCommand_Version(b *testing.B) {
 	}
 }
 
-// BenchmarkNewServer measures full server lifecycle: creation + shutdown.
+// BenchmarkNewServer measures NewServer followed by Shutdown.
 func BenchmarkNewServer(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -126,7 +125,7 @@ func BenchmarkServerCommand_MultipleFiles(b *testing.B) {
 // Category 3: one-shot file reads (full lifecycle inside the b.N loop)
 // ---------------------------------------------------------------------------
 
-// BenchmarkCommand_ReadTags reads specific tags via single-shot Command.
+// BenchmarkCommand_ReadTags reads specific tags with a one-shot Command.
 func BenchmarkCommand_ReadTags(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -136,7 +135,7 @@ func BenchmarkCommand_ReadTags(b *testing.B) {
 	}
 }
 
-// BenchmarkCommand_AllTags dumps all tags via single-shot Command.
+// BenchmarkCommand_AllTags dumps all tags with a one-shot Command.
 func BenchmarkCommand_AllTags(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -146,7 +145,7 @@ func BenchmarkCommand_AllTags(b *testing.B) {
 	}
 }
 
-// BenchmarkCommand_JSON dumps all tags as JSON via single-shot Command.
+// BenchmarkCommand_JSON dumps all tags as JSON with a one-shot Command.
 func BenchmarkCommand_JSON(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -160,7 +159,7 @@ func BenchmarkCommand_JSON(b *testing.B) {
 // Category 4: image bytes on stdin
 // ---------------------------------------------------------------------------
 
-// BenchmarkCommand_StdinImage pipes image bytes via stdin for JSON extraction.
+// BenchmarkCommand_StdinImage sends image bytes on stdin and reads them as JSON.
 func BenchmarkCommand_StdinImage(b *testing.B) {
 	imgBytes, err := os.ReadFile("testdata/sample.jpg")
 	if err != nil {
@@ -174,7 +173,7 @@ func BenchmarkCommand_StdinImage(b *testing.B) {
 	}
 }
 
-// BenchmarkCommand_StdinImage_Tags pipes image bytes via stdin for specific tags.
+// BenchmarkCommand_StdinImage_Tags sends image bytes on stdin and reads two tags.
 func BenchmarkCommand_StdinImage_Tags(b *testing.B) {
 	imgBytes, err := os.ReadFile("testdata/sample.jpg")
 	if err != nil {
@@ -283,7 +282,7 @@ func BenchmarkServer_SequentialRead(b *testing.B) {
 // Category 6: file size and type (warm server)
 // ---------------------------------------------------------------------------
 
-// BenchmarkServerCommand_SmallJPG reads a 203B JPEG via warm server.
+// BenchmarkServerCommand_SmallJPG reads a 203-byte JPEG with a warm server.
 func BenchmarkServerCommand_SmallJPG(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -299,7 +298,7 @@ func BenchmarkServerCommand_SmallJPG(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_MediumJPG reads a 3.5KB JPEG via warm server.
+// BenchmarkServerCommand_MediumJPG reads a 3.6 KB JPEG with a warm server.
 func BenchmarkServerCommand_MediumJPG(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -315,7 +314,7 @@ func BenchmarkServerCommand_MediumJPG(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_LargeJPG reads a 133KB JPEG via warm server.
+// BenchmarkServerCommand_LargeJPG reads a 139 KB JPEG with a warm server.
 func BenchmarkServerCommand_LargeJPG(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -331,7 +330,7 @@ func BenchmarkServerCommand_LargeJPG(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_PNG reads a 284B PNG via warm server.
+// BenchmarkServerCommand_PNG reads a 285-byte PNG with a warm server.
 func BenchmarkServerCommand_PNG(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -347,7 +346,7 @@ func BenchmarkServerCommand_PNG(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_TIFF reads a 60KB TIFF via warm server.
+// BenchmarkServerCommand_TIFF reads a 60 KB TIFF with a warm server.
 func BenchmarkServerCommand_TIFF(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -363,8 +362,8 @@ func BenchmarkServerCommand_TIFF(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_MediumJPG_AllTags prints all tags of a 3.5KB JPEG as
-// text via a warm server.
+// BenchmarkServerCommand_MediumJPG_AllTags prints all tags of a 3.6 KB JPEG as
+// text with a warm server.
 func BenchmarkServerCommand_MediumJPG_AllTags(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -380,8 +379,8 @@ func BenchmarkServerCommand_MediumJPG_AllTags(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_LargeJPG_AllTags prints all tags of a 133KB JPEG as
-// text via a warm server.
+// BenchmarkServerCommand_LargeJPG_AllTags prints all tags of a 139 KB JPEG as
+// text with a warm server.
 func BenchmarkServerCommand_LargeJPG_AllTags(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -397,8 +396,8 @@ func BenchmarkServerCommand_LargeJPG_AllTags(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_PNG_AllTags prints all tags of a 284B PNG as text via
-// a warm server.
+// BenchmarkServerCommand_PNG_AllTags prints all tags of a 285-byte PNG as text
+// with a warm server.
 func BenchmarkServerCommand_PNG_AllTags(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {
@@ -414,8 +413,8 @@ func BenchmarkServerCommand_PNG_AllTags(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCommand_TIFF_AllTags prints all tags of a 60KB TIFF as text via
-// a warm server.
+// BenchmarkServerCommand_TIFF_AllTags prints all tags of a 60 KB TIFF as text
+// with a warm server.
 func BenchmarkServerCommand_TIFF_AllTags(b *testing.B) {
 	e, err := NewServer()
 	if err != nil {

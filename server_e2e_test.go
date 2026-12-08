@@ -52,8 +52,8 @@ func TestServerCommandAfterKill(t *testing.T) {
 	}
 }
 
-// TestServerStayOpenLargeStdoutThroughPipe verifies stay_open Command responses
-// larger than bufio.Scanner's default 64KiB token limit are delivered intact.
+// TestServerStayOpenLargeStdoutThroughPipe checks that a Server returns a
+// response larger than bufio.Scanner's default 64 KiB token limit intact.
 func TestServerStayOpenLargeStdoutThroughPipe(t *testing.T) {
 	e, err := NewServer()
 	if err != nil {

@@ -11,16 +11,17 @@ import (
 
 	"github.com/lbe/cfsread"
 	"github.com/lbe/cfsread/decompress"
-	"github.com/lbe/cfsread/decompress/lz4"
+	"github.com/lbe/cfsread/decompress/zstd"
 )
 
 // cachedFS is an fs.FS that serves regular files through a cfsread.Reader, which
-// decompresses LZ4 files and keeps the results in an LRU cache. Directories come
-// straight from the underlying FS. perlFS uses cachedFS for the embedded
-// perl-wasi-prefix tree. cfsread coalesces concurrent reads of the same path, so
-// one goroutine does the I/O and decompression. cachedFS is safe for concurrent use.
+// decompresses Zstandard files and keeps the results in an LRU cache. Directories
+// come straight from the underlying FS. perlFS uses cachedFS for the embedded Perl
+// trees. cfsread coalesces concurrent reads of the same path, so one goroutine
+// does the I/O and decompression. cachedFS is safe for concurrent use.
 type cachedFS struct {
 	reader     *cfsread.Reader
+	decoder    *zstd.Decompressor
 	src        cfsread.Source
 	underlying fs.FS
 
@@ -30,19 +31,24 @@ type cachedFS struct {
 
 // newCachedFS returns a cachedFS over underlying, with a cfsread.Reader built from
 // opts. id names this source's cache namespace and must not be empty. newCachedFS
-// replaces opts.Registry with a registry that decodes LZ4.
+// replaces opts.Registry with a registry that decodes Zstandard.
 //
-// Call Close to release the reader. An instance that lives as long as the process,
-// such as the one perlFS creates, does not need it.
+// Call Close to release the reader and the decoder. An instance that lives as
+// long as the process, such as the one perlFS creates, does not need it.
 func newCachedFS(id string, underlying fs.FS, opts cfsread.Options) *cachedFS {
+	decoder, err := zstd.New(zstd.Options{})
+	if err != nil {
+		panic("cachefs: create Zstandard decoder: " + err.Error())
+	}
 	reg := decompress.NewRegistry()
-	if err := reg.Register(lz4.New()); err != nil {
-		panic("cachefs: failed to register default LZ4 decompressor: " + err.Error())
+	if err := reg.Register(decoder); err != nil {
+		panic("cachefs: register Zstandard decoder: " + err.Error())
 	}
 	opts.Registry = reg
 
 	return &cachedFS{
 		reader:     cfsread.New(opts),
+		decoder:    decoder,
 		src:        cfsread.Source{ID: id, FS: underlying},
 		underlying: underlying,
 	}
@@ -93,8 +99,9 @@ func (c *cachedFS) Open(name string) (fs.File, error) {
 	}, nil
 }
 
-// Close releases the cfsread.Reader. Later calls to Open fail with fs.ErrClosed.
-// Calling Close again does nothing and returns nil.
+// Close releases the cfsread.Reader, then the decoder, which waits for running
+// decodes. Later calls to Open fail with fs.ErrClosed. Calling Close again does
+// nothing and returns nil.
 func (c *cachedFS) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -104,7 +111,9 @@ func (c *cachedFS) Close() error {
 	c.closed = true
 	c.mu.Unlock()
 
-	return c.reader.Close()
+	err := c.reader.Close()
+	c.decoder.Close()
+	return err
 }
 
 // cachedFile is an open file whose contents come from the cfsread cache. The

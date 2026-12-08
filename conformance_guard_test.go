@@ -15,7 +15,7 @@ const conformanceManifest = "testdata/conformance/MANIFEST.sha256"
 
 // conformanceManifestSHA256 pins conformanceManifest. Change it only when the
 // repository owner approves a change to the conformance suite.
-const conformanceManifestSHA256 = "ce70a8ed62314f392ca98d8d38e52b4b21128d896e7ce887bf4f941db9ff06d1"
+const conformanceManifestSHA256 = "e405eb3b0ca60e05d18bdbe4835547cb497dc8bf6ca3d01bddb1ca7ac03f6920"
 
 // TestConformanceFilesUnchanged fails if a conformance file is added, removed or
 // changed without a matching conformanceManifest and manifest hash. The suite is

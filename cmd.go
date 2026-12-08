@@ -28,8 +28,9 @@ func (e *exitError) Error() string {
 
 // Command runs one ExifTool command in a new interpreter and returns its stdout.
 // ExifTool receives arg unchanged, after [Arg1], [Config] and
-// "-charset filename=utf8". stdin becomes ExifTool's standard input; pass nil if
-// the command does not read it.
+// "-charset filename=utf8". On Windows the package also passes its own config
+// file before [Arg1] and that file's parameters after [Config]. stdin becomes
+// ExifTool's standard input. Pass nil if the command does not read it.
 //
 // A non-zero exit returns stdout and an error whose text includes stderr. With
 // -json, a per-file Error field also returns an error, because native exiftool

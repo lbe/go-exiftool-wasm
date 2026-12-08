@@ -8,18 +8,17 @@ import (
 	"os"
 )
 
-// scriptPreamble returns the prefix for arbitrary Perl in integration tests. It
-// enables autoflush on STDOUT and STDERR, chdirs to the guest path cwd, and
-// restores the default output handle. Production ExifTool paths use
+// scriptPreamble returns the Perl that evalTestPerl puts before a test script.
+// It turns on autoflush for STDOUT and STDERR, restores the default output
+// handle and changes to the guest path cwd. ExifTool runs use
 // exiftoolEvalWrapper instead.
 func scriptPreamble(cwd string) string {
 	return "BEGIN { my $old = select(STDOUT); $| = 1; select(STDERR); $| = 1; select($old); chdir " + perlQuote(cwd) + " or die $!; }\n"
 }
 
-// evalTestPerl evaluates an arbitrary Perl script through the zeroperl wasm2go
-// module and returns stdout output. The script is prepended with scriptPreamble
-// (chdir to the guest path of the host cwd). args are passed as @ARGV. Host
-// paths are reachable through the root preopen.
+// evalTestPerl runs script in a new zeroperl module, after scriptPreamble, and
+// returns its stdout. args become @ARGV. The guest reaches host paths through
+// the root preopen.
 func evalTestPerl(script string, args ...string) (stdout []byte, err error) {
 	cwd, err := os.Getwd()
 	if err != nil {

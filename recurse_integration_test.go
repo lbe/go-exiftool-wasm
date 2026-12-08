@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// TestCommandDirectory verifies that ExifTool processes every file in a
-// directory argument without recursing into subdirectories (-r not used).
+// TestCommandDirectory checks that ExifTool processes every file in a
+// directory argument and, without -r, skips its subdirectories.
 func TestCommandDirectory(t *testing.T) {
 	out, err := Command(nil, "-T", "-Filename", "testdata")
 	assertCommandFilenameList(t, out, err, []string{
@@ -31,8 +31,8 @@ func TestCommandDirectory(t *testing.T) {
 	})
 }
 
-// TestCommandRecurse verifies that the WASI guest correctly enumerates
-// nested directories when ExifTool is invoked with -r -ext jpg.
+// TestCommandRecurse checks that the guest lists nested directories when
+// ExifTool runs with -r -ext jpg.
 func TestCommandRecurse(t *testing.T) {
 	out, err := Command(nil, "-r", "-ext", "jpg", "-T", "-Filename", "testdata/tree")
 	assertCommandFilenameList(t, out, err, []string{"a.jpg", "empty.jpg", "c.jpg", "d.jpg"}, nil)

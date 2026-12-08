@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestCommand_tagsFromFile verifies that Command copies metadata between two files
+// TestCommand_tagsFromFile checks that Command copies metadata between two files
 // given as paths relative to the working directory, with -tagsFromFile and
 // -overwrite_original.
 func TestCommand_tagsFromFile(t *testing.T) {

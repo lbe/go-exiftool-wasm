@@ -1,13 +1,14 @@
 #!/usr/bin/env perl
 
-# Build and stage a minimized ExifTool Perl distribution for WASI embedding.
-#
-# Actions performed:
-# 1) Resolve an ExifTool version (from EXIFTOOL_VERSION or exiftool.org history).
-# 2) Download and extract the matching source archive into tmp/.
-# 3) Run Makefile.PL + make using install paths under embed/perl-wasi-prefix/.
-# 4) Remove POD docs, minify Perl sources, and strip problematic signal handlers.
-# 5) Run tests, install into the prefix, and verify the installed exiftool binary.
+# Builds a minified ExifTool distribution and installs it into
+# embed/perl-wasi-prefix/ for the guest. It:
+# 1) Picks the ExifTool version from --exiftool-version, EXIFTOOL_VERSION or the
+#    latest release on exiftool.org.
+# 2) Downloads and extracts the source archive into tmp/.
+# 3) Runs Makefile.PL and make with install paths under embed/perl-wasi-prefix/.
+# 4) Deletes the POD files, minifies the Perl sources and removes the exiftool
+#    script's INT and CONT signal handlers.
+# 5) Runs the tests, installs into the prefix and runs the installed exiftool.
 
 use v5.14;
 use strict;
@@ -27,7 +28,7 @@ use POSIX qw(WNOHANG sysconf);
 
 # Minify a list of Perl source files in parallel using a bounded fork pool.
 # Each worker runs Perl::Tidy on one file; the parent reaps children as slots
-# free up and dies immediately if any worker exits non-zero.
+# free up and dies as soon as a worker exits non-zero.
 sub minify_parallel {
     my ($files, $workers) = @_;
     $workers //= eval { sysconf(POSIX::_SC_NPROCESSORS_ONLN()) } || 4;
@@ -105,9 +106,9 @@ chdir $root;
 my $prefix = File::Spec->catdir(getcwd(), 'embed', 'perl-wasi-prefix');
 my $tmp    = 'tmp';
 
-# Determine ExifTool version from CLI or Environment
+# Take the ExifTool version from the command line or the environment.
 my $ver = $cli_ver || $ENV{EXIFTOOL_VERSION};
-# If no version provided, fetch the history page and parse the latest version number.
+# Without one, read the latest version from the history page.
 unless ($ver) {
     my $r = HTTP::Tiny->new->get('https://exiftool.org/history.html');
     die "Failed to fetch version\n" unless $r->{success};
@@ -159,7 +160,7 @@ system('perl', 'Makefile.PL', @mpl) == 0 or die "Makefile.PL failed\n";
 my $make = $Config{make} || 'make';
 system($make) == 0 or die "make failed\n";
 
-# Delete all POD docs in blib (case-insensitive, full-path safe traversal).
+# Delete every .pod file in blib.
 find(
     {
         no_chdir => 1,
@@ -179,13 +180,13 @@ find(sub {
     push @targets, $File::Find::name if /\.(pm|pl)$/ || $_ eq 'exiftool';
 }, 'blib');
 
-# Make writable, minify via Perl::Tidy module (no subprocess overhead), then readonly
+# Make the files writable, minify them with Perl::Tidy, then make them read-only.
 chmod(0644, @targets) if @targets;
 
 say "Minifying Perl sources with perltidy...";
 minify_parallel(\@targets);
 
-# Remove signal handlers that cause issues in WASI
+# Remove the INT and CONT signal handlers from the exiftool script for WASI.
 my $et = File::Spec->catfile('blib', 'script', 'exiftool');
 if (-f $et) {
     local @ARGV = ($et);

@@ -286,8 +286,8 @@ func TestJSONRecordsExitCode(t *testing.T) {
 	}
 }
 
-// processStub stands in for the *os.Process of an exec-based server, so tests
-// can simulate the interpreter process dying.
+// processStub lets a test stop a Server's interpreter from outside, as if it had
+// crashed.
 type processStub struct{ server *Server }
 
 // Kill closes the current generation's stdin, which makes its evaluator exit.
